@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 魔方模拟器</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #1a1a1a; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #container { width: 100vw; height: 100vh; }
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            background: rgba(0, 0, 0, 0.5);
+            padding: 15px;
+            border-radius: 8px;
+            color: white;
+            backdrop-filter: blur(5px);
+            width: 260px;
+        }
+        h1 { margin: 0 0 15px 0; font-size: 1.2rem; text-align: center; color: #eee; }
+        .btn-group { display: flex; gap: 10px; margin-bottom: 10px; }
+        .btn {
+            display: block;
+            width: 100%;
+            padding: 10px;
+            margin-bottom: 0;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            transition: background-color 0.3s;
+        }
+        .btn:hover { background-color: #45a049; }
+        .btn:disabled { background-color: #555; color: #888; cursor: not-allowed; }
+        
+        #btn-refresh { background-color: #2196F3; margin-bottom: 10px; }
+        #btn-refresh:hover { background-color: #0b7dda; }
+        
+        #btn-reverse { background-color: #ff9800; }
+        #btn-reverse:hover { background-color: #e68900; }
+        
+        #btn-pause { background-color: #9c27b0; margin-bottom: 10px; }
+        #btn-pause:hover { background-color: #7b1fa2; }
+
+        #status { margin-top: 10px; font-size: 0.9rem; color: #aaa; text-align: center; }
+
+        #axis-container {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            width: 120px;
+            height: 120px;
+            z-index: 10;
+            pointer-events: none; /* 让鼠标事件穿透 */
+        }
+    </style>
+    <!-- 引入 Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- 引入 OrbitControls -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <!-- 引入 Tween.js 用于动画 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tween.js/21.1.1/tween.umd.js"></script>
+</head>
+<body>
+    <div id="ui-container">
+        <h1>3D 魔方模拟</h1>
+        <button id="btn-refresh" class="btn">刷新 / 打乱</button>
+        
+        <div class="btn-group">
+            <button id="btn-solve" class="btn">自动还原</button>
+            <button id="btn-reverse" class="btn">反向还原</button>
+        </div>
+        
+        <button id="btn-pause" class="btn" disabled>暂停</button>
+        
+        <div class="btn-group">
+            <button id="btn-prev" class="btn" disabled>上一步</button>
+            <button id="btn-next" class="btn" disabled>下一步</button>
+        </div>
+
+        <div id="status">就绪</div>
+    </div>
+    
+    <div id="axis-container"></div>
+    <div id="container"></div>
+
+    <script>
+        // --- 配置 ---
+        const CUBE_SIZE = 1;
+        const SPACING = 0.02;
+        const TOTAL_SIZE = CUBE_SIZE + SPACING;
+        const MIN_MOVES = 20;
+        const MAX_MOVES = 50;
+        const ANIMATION_SPEED = 300; // 毫秒
+
+        // --- 全局变量 ---
+        let scene, camera, renderer, controls;
+        let axisScene, axisCamera, axisRenderer; // 坐标轴相关
+        let cubes = []; 
+        let isAnimating = false;
+        
+        // 状态管理
+        let scrambleMoves = []; // 记录打乱的步骤
+        let solveMoves = [];    // 记录还原需要的步骤 (Scrambled -> Solved)
+        let currentStep = 0;    // 当前进度 (0 = Scrambled, Length = Solved)
+        
+        let isRunning = false;  // 是否正在自动运行
+        let isPaused = false;   // 是否暂停
+        let direction = 1;      // 1: 还原方向 (Forward), -1: 打乱方向 (Backward)
+
+        // 颜色定义
+        const COLORS = [
+            0xff0000, // Right (Red)
+            0xff8800, // Left (Orange)
+            0xffffff, // Top (White)
+            0xffff00, // Bottom (Yellow)
+            0x0000ff, // Front (Blue)
+            0x00ff00  // Back (Green)
+        ];
+        const BLACK = 0x282828;
+
+        // --- 初始化 ---
+        function init() {
+            // 主场景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x222222);
+
+            camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(5, 5, 7);
+            camera.lookAt(0, 0, 0);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            // 灯光
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            scene.add(ambientLight);
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(10, 20, 10);
+            scene.add(dirLight);
+            const backLight = new THREE.DirectionalLight(0xffffff, 0.3);
+            backLight.position.set(-10, -10, -10);
+            scene.add(backLight);
+
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+
+            // 坐标轴场景
+            initAxis();
+
+            createCube();
+
+            window.addEventListener('resize', onWindowResize);
+            
+            // 按钮事件绑定
+            document.getElementById('btn-refresh').addEventListener('click', scrambleCube);
+            document.getElementById('btn-solve').addEventListener('click', () => startRun(1));
+            document.getElementById('btn-reverse').addEventListener('click', () => startRun(-1));
+            document.getElementById('btn-pause').addEventListener('click', togglePause);
+            document.getElementById('btn-next').addEventListener('click', onNextClick);
+            document.getElementById('btn-prev').addEventListener('click', onPrevClick);
+
+            scrambleCube();
+            animate();
+        }
+
+        function initAxis() {
+            const container = document.getElementById('axis-container');
+            axisScene = new THREE.Scene();
+            axisCamera = new THREE.PerspectiveCamera(50, container.clientWidth / container.clientHeight, 0.1, 100);
+            axisCamera.up = camera.up; 
+            
+            axisRenderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
+            axisRenderer.setSize(container.clientWidth, container.clientHeight);
+            container.appendChild(axisRenderer.domElement);
+            
+            const axesHelper = new THREE.AxesHelper(2);
+            // 默认颜色即为: X红, Y绿, Z蓝
+            axisScene.add(axesHelper);
+        }
+
+        // --- 创建魔方 ---
+        function createCube() {
+            if (cubes.length > 0) {
+                cubes.forEach(c => scene.remove(c));
+                cubes = [];
+            }
+
+            const geometry = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
+
+            for (let x = -1; x <= 1; x++) {
+                for (let y = -1; y <= 1; y++) {
+                    for (let z = -1; z <= 1; z++) {
+                        const materials = COLORS.map((color, index) => {
+                            let isExternal = false;
+                            if (index === 0 && x === 1) isExternal = true;
+                            if (index === 1 && x === -1) isExternal = true;
+                            if (index === 2 && y === 1) isExternal = true;
+                            if (index === 3 && y === -1) isExternal = true;
+                            if (index === 4 && z === 1) isExternal = true;
+                            if (index === 5 && z === -1) isExternal = true;
+                            
+                            return new THREE.MeshPhongMaterial({ 
+                                color: isExternal ? color : BLACK,
+                                shininess: 50,
+                                flatShading: true
+                            });
+                        });
+
+                        const mesh = new THREE.Mesh(geometry, materials);
+                        mesh.position.set(x * TOTAL_SIZE, y * TOTAL_SIZE, z * TOTAL_SIZE);
+                        mesh.userData = { initialX: x, initialY: y, initialZ: z };
+
+                        const edges = new THREE.EdgesGeometry(geometry);
+                        const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 2 }));
+                        mesh.add(line);
+
+                        scene.add(mesh);
+                        cubes.push(mesh);
+                    }
+                }
+            }
+        }
+
+        // --- 旋转层 ---
+        function rotateLayer(axis, index, direction, duration = ANIMATION_SPEED) {
+            return new Promise((resolve) => {
+                isAnimating = true;
+
+                const targetCubes = cubes.filter(cube => {
+                    return Math.abs(cube.position[axis] - (index * TOTAL_SIZE)) < 0.1;
+                });
+
+                const pivot = new THREE.Object3D();
+                pivot.rotation.set(0, 0, 0);
+                scene.add(pivot);
+
+                targetCubes.forEach(cube => {
+                    pivot.attach(cube);
+                });
+
+                const targetRotation = { value: 0 };
+                const endRotation = Math.PI / 2 * direction * -1;
+
+                if (duration === 0) {
+                    pivot.rotation[axis] = endRotation;
+                    cleanup();
+                    resolve();
+                    return;
+                }
+
+                new TWEEN.Tween(targetRotation)
+                    .to({ value: endRotation }, duration)
+                    .easing(TWEEN.Easing.Quadratic.InOut)
+                    .onUpdate(() => {
+                        pivot.rotation[axis] = targetRotation.value;
+                    })
+                    .onComplete(() => {
+                        cleanup();
+                        resolve();
+                    })
+                    .start();
+
+                function cleanup() {
+                    pivot.updateMatrixWorld();
+                    targetCubes.forEach(cube => {
+                        scene.attach(cube);
+                        cube.position.x = Math.round(cube.position.x / TOTAL_SIZE) * TOTAL_SIZE;
+                        cube.position.y = Math.round(cube.position.y / TOTAL_SIZE) * TOTAL_SIZE;
+                        cube.position.z = Math.round(cube.position.z / TOTAL_SIZE) * TOTAL_SIZE;
+                        cube.rotation.x = Math.round(cube.rotation.x / (Math.PI/2)) * (Math.PI/2);
+                        cube.rotation.y = Math.round(cube.rotation.y / (Math.PI/2)) * (Math.PI/2);
+                        cube.rotation.z = Math.round(cube.rotation.z / (Math.PI/2)) * (Math.PI/2);
+                        cube.updateMatrix();
+                    });
+                    scene.remove(pivot);
+                    isAnimating = false;
+                }
+            });
+        }
+
+        // --- 逻辑控制 ---
+
+        async function scrambleCube() {
+            if (isAnimating) return;
+            
+            // 重置状态
+            isRunning = false;
+            isPaused = false;
+            currentStep = 0;
+            direction = 1; // 默认为还原方向
+            scrambleMoves = [];
+            solveMoves = [];
+            
+            createCube();
+
+            const axes = ['x', 'y', 'z'];
+            const indices = [-1, 0, 1];
+            const dirs = [1, -1];
+
+            // 随机生成打乱步数
+            const moveCount = Math.floor(Math.random() * (MAX_MOVES - MIN_MOVES + 1)) + MIN_MOVES;
+
+            // 生成打乱步骤
+            for (let i = 0; i < moveCount; i++) {
+                const axis = axes[Math.floor(Math.random() * axes.length)];
+                const index = indices[Math.floor(Math.random() * indices.length)];
+                const dir = dirs[Math.floor(Math.random() * dirs.length)];
+                scrambleMoves.push({ axis, index, dir });
+            }
+
+            // 计算还原步骤 (打乱的逆序反向)
+            solveMoves = scrambleMoves.map(m => ({
+                axis: m.axis,
+                index: m.index,
+                dir: -m.dir // 反向
+            })).reverse();
+
+            // 瞬间应用打乱
+            for (const move of scrambleMoves) {
+                await rotateLayer(move.axis, move.index, move.dir, 0);
+            }
+
+            updateUI();
+            document.getElementById('status').innerText = "已打乱 (可还原)";
+        }
+
+        // 启动自动运行 (方向: 1=还原, -1=打乱)
+        function startRun(dir) {
+            if (isRunning && !isPaused && direction === dir) return; // 已经在运行同方向
+            
+            direction = dir;
+            isRunning = true;
+            isPaused = false;
+            updateUI();
+            runLoop();
+        }
+
+        function togglePause() {
+            if (!isRunning) return;
+            isPaused = !isPaused;
+            updateUI();
+            document.getElementById('status').innerText = isPaused ? "已暂停" : "继续运行...";
+            if (!isPaused) runLoop();
+        }
+
+        // 点击“下一步”
+        async function onNextClick() {
+            if (isAnimating) return;
+            
+            // 如果没在运行，默认进入当前方向的运行模式并暂停
+            if (!isRunning) {
+                isRunning = true;
+                isPaused = true;
+            }
+
+            // 强制暂停，只走一步
+            isPaused = true;
+            
+            if (direction === 1) {
+                await stepForward();
+            } else {
+                await stepBackward();
+            }
+            updateUI();
+        }
+
+        // 点击“上一步”
+        async function onPrevClick() {
+            if (isAnimating) return;
+            
+            if (!isRunning) {
+                isRunning = true;
+                isPaused = true;
+            }
+            
+            isPaused = true;
+
+            // 上一步是当前方向的反向操作
+            if (direction === 1) {
+                await stepBackward(); // 还原模式的上一步 = 往回退
+            } else {
+                await stepForward();  // 打乱模式的上一步 = 往前走(还原)
+            }
+            updateUI();
+        }
+
+        // 向前一步 (走向还原)
+        async function stepForward() {
+            if (currentStep < solveMoves.length) {
+                const move = solveMoves[currentStep];
+                await rotateLayer(move.axis, move.index, move.dir, ANIMATION_SPEED);
+                currentStep++;
+            }
+        }
+
+        // 向后一步 (走向打乱)
+        async function stepBackward() {
+            if (currentStep > 0) {
+                const move = solveMoves[currentStep - 1];
+                // 反向操作：方向取反
+                await rotateLayer(move.axis, move.index, -move.dir, ANIMATION_SPEED);
+                currentStep--;
+            }
+        }
+
+        async function runLoop() {
+            const targetLabel = direction === 1 ? "正在自动还原..." : "正在反向还原(打乱)...";
+            document.getElementById('status').innerText = targetLabel;
+            
+            while (isRunning && !isPaused) {
+                let moved = false;
+                if (direction === 1) {
+                    if (currentStep < solveMoves.length) {
+                        await stepForward();
+                        moved = true;
+                    }
+                } else {
+                    if (currentStep > 0) {
+                        await stepBackward();
+                        moved = true;
+                    }
+                }
+
+                // 检查是否在await期间被重置或暂停
+                if (!isRunning) break;
+                
+                updateUI();
+                
+                if (!moved) {
+                    // 到达终点
+                    isRunning = false;
+                    isPaused = false;
+                    const endLabel = direction === 1 ? "还原完成！" : "已回到打乱状态";
+                    document.getElementById('status').innerText = endLabel;
+                    updateUI();
+                    break;
+                }
+
+                if (isPaused) {
+                    document.getElementById('status').innerText = "已暂停";
+                    break;
+                }
+            }
+        }
+
+        function updateUI() {
+            const btnRefresh = document.getElementById('btn-refresh');
+            const btnSolve = document.getElementById('btn-solve');
+            const btnReverse = document.getElementById('btn-reverse');
+            const btnPause = document.getElementById('btn-pause');
+            const btnNext = document.getElementById('btn-next');
+            const btnPrev = document.getElementById('btn-prev');
+
+            // 刷新按钮：只有在非运行状态下可用
+            // 只要不是正在自动播放动画，就可以刷新 (允许在暂停时刷新)
+            btnRefresh.disabled = isRunning && !isPaused;
+
+            // 状态判断
+            const isSolved = currentStep >= solveMoves.length;
+            const isScrambled = currentStep <= 0;
+
+            // 自动还原按钮
+            btnSolve.disabled = isSolved || (isRunning && !isPaused && direction === 1);
+            
+            // 反向还原按钮
+            btnReverse.disabled = isScrambled || (isRunning && !isPaused && direction === -1);
+
+            // 暂停按钮
+            btnPause.disabled = !isRunning;
+            btnPause.innerText = isPaused ? "继续" : "暂停";
+
+            // 下一步/上一步 按钮
+            // 逻辑：只要不是正在自动播放动画，就可以手动步进
+            // 如果正在自动播放，禁用手动按钮防止冲突
+            const manualEnabled = !isRunning || isPaused;
+            
+            // 下一步：依赖于当前方向
+            // 如果方向是1(还原)，且未还原完成 -> 可用
+            // 如果方向是-1(打乱)，且未完全打乱 -> 可用
+            let canNext = false;
+            if (direction === 1) canNext = !isSolved;
+            else canNext = !isScrambled;
+            
+            btnNext.disabled = !manualEnabled || !canNext;
+
+            // 上一步：依赖于当前方向
+            // 如果方向是1(还原)，且不在起点 -> 可用
+            // 如果方向是-1(打乱)，且不在终点(已还原) -> 可用
+            let canPrev = false;
+            if (direction === 1) canPrev = !isScrambled;
+            else canPrev = !isSolved;
+
+            btnPrev.disabled = !manualEnabled || !canPrev;
+
+            // 状态文本更新
+            if (!isRunning && !isPaused) {
+                if (isSolved) document.getElementById('status').innerText = "状态: 已还原";
+                else if (isScrambled) document.getElementById('status').innerText = "状态: 已打乱";
+                else document.getElementById('status').innerText = `状态: 第 ${currentStep} / ${solveMoves.length} 步`;
+            } else {
+                 document.getElementById('status').innerText = `进度: ${currentStep} / ${solveMoves.length} (${direction === 1 ? '还原中' : '打乱中'})`;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate(time) {
+            requestAnimationFrame(animate);
+            TWEEN.update(time);
+            controls.update();
+            renderer.render(scene, camera);
+            
+            // 渲染坐标轴
+            if (axisRenderer && axisCamera) {
+                axisCamera.position.copy(camera.position);
+                axisCamera.position.sub(controls.target); 
+                axisCamera.position.setLength(5);
+                axisCamera.lookAt(axisScene.position);
+                axisRenderer.render(axisScene, axisCamera);
+            }
+        }
+
+        init();
+
+    </script>
+</body>
+</html>
